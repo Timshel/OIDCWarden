@@ -17,6 +17,7 @@ use ipnet::IpNet;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, errors::ErrorKind};
 use num_traits::FromPrimitive;
 use openssl::rsa::Rsa;
+use regex::regex;
 use ring::hmac;
 use serde::{de::DeserializeOwned, ser::Serialize};
 
@@ -652,8 +653,14 @@ impl<'r> FromRequest<'r> for ClientHeaders {
             .get_one("device-type")
             .and_then(|d| d.parse().ok())
             .unwrap_or(DeviceType::UnknownBrowser as i32);
-        let client_version =
-            request.headers().get_one("Bitwarden-Client-Version").and_then(|v| semver::Version::parse(v).ok());
+        let client_version = request.headers().get_one("Bitwarden-Client-Version").and_then(|v|
+                // Drop `-xx` or extension `.xx` if present
+                if let Some(caps) = regex!(r"^([0-9]+\.[0-9]+\.[0-9])+((\.|-)[0-9+])?$").captures(v) {
+                    semver::Version::parse(&caps[1]).ok()
+                } else {
+                    semver::Version::parse(v).ok()
+                }
+            );
 
         Outcome::Success(Self {
             device_type,
