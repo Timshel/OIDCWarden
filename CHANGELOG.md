@@ -1,5 +1,9 @@
 # Changelog
 
+# v2026.11.0-2
+
+- Drop the extension `subversion` (`x.x.x.1`) which is not Semver compliant
+
 # v2026.11.0-1
 
 - Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.10.1-2`
