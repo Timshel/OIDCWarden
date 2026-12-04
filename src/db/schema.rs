@@ -40,6 +40,8 @@ table! {
         org_uuid -> Text,
         name -> Text,
         external_id -> Nullable<Text>,
+        default_user_uuid -> Nullable<Text>,
+        default_user_collection_email -> Nullable<Text>,
     }
 }
 
@@ -79,6 +81,7 @@ table! {
         provider_uuid -> Nullable<Text>,
         provider_user_uuid -> Nullable<Text>,
         provider_org_uuid -> Nullable<Text>,
+        send_uuid -> Nullable<Text>,
     }
 }
 
@@ -137,11 +140,11 @@ table! {
 table! {
     sends (uuid) {
         uuid -> Text,
-        user_uuid -> Nullable<Text>,
-        organization_uuid -> Nullable<Text>,
+        user_uuid -> Text,
         name -> Text,
         notes -> Nullable<Text>,
         atype -> Integer,
+        auth_type -> Integer,
         data -> Text,
         akey -> Text,
         password_hash -> Nullable<Binary>,
@@ -149,12 +152,24 @@ table! {
         password_iter -> Nullable<Integer>,
         max_access_count -> Nullable<Integer>,
         access_count -> Integer,
+        emails -> Nullable<Text>,
         creation_date -> Timestamp,
         revision_date -> Timestamp,
         expiration_date -> Nullable<Timestamp>,
         deletion_date -> Timestamp,
         disabled -> Bool,
-        hide_email -> Nullable<Bool>,
+        hide_email -> Bool,
+    }
+}
+
+table! {
+    sends_otp (send_uuid, email) {
+        send_uuid -> Text,
+        email -> Text,
+        code -> Text,
+        creation_date -> Timestamp,
+        revision_date -> Timestamp,
+        expiration_date -> Timestamp,
     }
 }
 
@@ -383,6 +398,23 @@ table! {
     }
 }
 
+table! {
+    webauthn_credentials (uuid) {
+        uuid -> Text,
+        user_uuid -> Text,
+        name -> Text,
+        credential_id -> Text,
+        credential -> Text,
+        supports_prf -> Bool,
+        encrypted_user_key -> Nullable<Text>,
+        encrypted_public_key -> Nullable<Text>,
+        encrypted_private_key -> Nullable<Text>,
+        last_challenge_issued_at -> Nullable<BigInt>,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
 joinable!(archives -> users (user_uuid));
 joinable!(archives -> ciphers (cipher_uuid));
 joinable!(attachments -> ciphers (cipher_uuid));
@@ -396,8 +428,8 @@ joinable!(folders -> users (user_uuid));
 joinable!(folders_ciphers -> ciphers (cipher_uuid));
 joinable!(folders_ciphers -> folders (folder_uuid));
 joinable!(org_policies -> organizations (org_uuid));
-joinable!(sends -> organizations (organization_uuid));
 joinable!(sends -> users (user_uuid));
+joinable!(sends_otp -> sends (send_uuid));
 joinable!(twofactor -> users (user_uuid));
 joinable!(twofactor_incomplete -> users (user_uuid));
 joinable!(users_collections -> collections (collection_uuid));
@@ -416,6 +448,7 @@ joinable!(event -> users_organizations (uuid));
 joinable!(auth_requests -> users (user_uuid));
 joinable!(sso_users -> users (user_uuid));
 joinable!(user_signature_key_pairs -> users (user_uuid));
+joinable!(webauthn_credentials -> users (user_uuid));
 
 allow_tables_to_appear_in_same_query!(
     archives,
@@ -430,6 +463,7 @@ allow_tables_to_appear_in_same_query!(
     org_policies,
     organizations,
     sends,
+    sends_otp,
     sso_users,
     twofactor,
     twofactor_incomplete,
@@ -444,4 +478,5 @@ allow_tables_to_appear_in_same_query!(
     event,
     auth_requests,
     user_signature_key_pairs,
+    webauthn_credentials,
 );

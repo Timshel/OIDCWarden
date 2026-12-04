@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 
 use crate::CONFIG;
+use crate::api::core::webauthn_login;
 use crate::db::DbConn;
 use crate::db::models::{Device, Membership, SsoUser, User};
 
@@ -53,6 +54,9 @@ pub async fn build_token_user_decryption_options(
     }
     if let Some(v2_upgrade_token) = user.v2_upgrade_token_json() {
         out["v2UpgradeToken"] = v2_upgrade_token;
+    }
+    if let Some(prf_options) = webauthn_login::sync_prf_options(&user.uuid, conn).await {
+        out["webAuthnPrfOptions"] = prf_options;
     }
 
     if with_trusted && CONFIG.sso_trusted_device_encryption() && has_master_password {

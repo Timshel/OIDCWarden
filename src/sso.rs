@@ -397,7 +397,8 @@ pub async fn exchange_code(
     let client = Client::cached().await?;
     let (token_response, id_claims) = client.exchange_code(code, client_verifier, &sso_auth).await?;
 
-    let user_info = client.user_info(token_response.access_token().clone(), Some(id_claims.subject().clone())).await?;
+    let user_info =
+        client.user_info(token_response.access_token().to_owned(), Some(id_claims.subject().clone())).await?;
 
     let email = match id_claims.email().or_else(|| user_info.email()) {
         None => err!("Neither id token nor userinfo contained an email"),
@@ -775,6 +776,9 @@ async fn sync_orgs_and_role(
                         new_type,
                         true,
                         None,
+                        Vec::new(),
+                        None,
+                        Vec::new(),
                         conn,
                     )
                     .await;
@@ -784,7 +788,8 @@ async fn sync_orgs_and_role(
                     }
                 }
                 if mbs.is_revoked()
-                    && let Err(er) = organization_logic::restore_member(&acting_user, device, ip, &mut mbs, conn).await
+                    && let Err(er) =
+                        organization_logic::restore_member(&acting_user, device, ip, &mut mbs, None, conn).await
                 {
                     error!("Failed to restore_member {}: {}", user.email, er);
                 }

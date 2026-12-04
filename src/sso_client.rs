@@ -343,6 +343,7 @@ impl Client {
 
     pub async fn check_validity(access_token: String) -> EmptyResult {
         let client = Self::cached().await?;
+        // No expected subject to verify against since only the access_token is kept after login
         match client.user_info(AccessToken::new(access_token), None).await {
             Err(err) => {
                 err_silent!(format!("Failed to retrieve user info, token has probably been invalidated: {err}"))

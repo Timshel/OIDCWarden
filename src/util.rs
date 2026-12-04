@@ -586,6 +586,48 @@ pub fn is_valid_email(email: &str) -> bool {
     email_url.domain().is_some() && email_url.path() == "/" && email_url.query().is_none()
 }
 
+/// Returns whether the value has the form of an encrypted string, like upstream's `EncryptedStringAttribute`:
+/// `<type>.<piece>|<piece>...` with a known encryption type, its number of base64 pieces, and the fixed decoded
+/// lengths of the IV (16 bytes) and the MAC (32 bytes). Without a type it is the legacy `iv|ct[|mac]` format.
+pub fn is_valid_enc_string(value: &str) -> bool {
+    const IV: Option<usize> = Some(16);
+    const MAC: Option<usize> = Some(32);
+    const ANY: Option<usize> = None;
+
+    let (pieces, rest): (&[Option<usize>], &str) = match value.split_once('.') {
+        Some((header, rest)) => match header.parse::<u8>() {
+            // AesCbc256_B64
+            Ok(0) => (&[IV, ANY], rest),
+            // AesCbc256_HmacSha256_B64
+            Ok(2) => (&[IV, ANY, MAC], rest),
+            // Rsa2048_OaepSha256_B64, Rsa2048_OaepSha1_B64, and type 7: a CBOR encoded Encrypt0 message
+            Ok(3 | 4 | 7) => (&[ANY], rest),
+            // Rsa2048_OaepSha256_HmacSha256_B64, Rsa2048_OaepSha1_HmacSha256_B64
+            Ok(5 | 6) => (&[ANY, ANY], rest),
+            _ => return false,
+        },
+        None if value.matches('|').count() == 2 => (&[IV, ANY, MAC], value),
+        None => (&[IV, ANY], value),
+    };
+
+    let parts: Vec<&str> = rest.split('|').collect();
+    parts.len() == pieces.len() && parts.iter().zip(pieces).all(|(part, len)| is_valid_base64_piece(part, *len))
+}
+
+/// Base64 with padding and, like upstream, any value for the unused bits of the last character.
+fn is_valid_base64_piece(piece: &str, decoded_len: Option<usize>) -> bool {
+    let bytes = piece.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    let padding = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if padding > 2 {
+        return false;
+    }
+    bytes[..bytes.len() - padding].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+        && decoded_len.is_none_or(|len| bytes.len() / 4 * 3 - padding == len)
+}
+
 //
 // Deployment environment methods
 //
@@ -873,12 +915,6 @@ pub fn parse_experimental_client_feature_flags(
         .collect()
 }
 
-/// Whether the admin enabled this supported client feature flag
-pub fn is_client_feature_flag_enabled(flag: &str) -> bool {
-    parse_experimental_client_feature_flags(&CONFIG.experimental_client_feature_flags(), &FeatureFlagFilter::ValidOnly)
-        .contains_key(flag)
-}
-
 /// TODO: This is extracted from IpAddr::is_global, which is unstable:
 /// https://doc.rust-lang.org/nightly/std/net/enum.IpAddr.html#method.is_global
 /// Remove once https://github.com/rust-lang/rust/issues/27709 is merged
@@ -989,6 +1025,25 @@ pub fn is_valid_rsa_encrypted_string(value: &str) -> bool {
     let parts: Vec<&str> = rest.split('|').collect();
     parts.len() == pieces
         && parts.iter().all(|part| !part.is_empty() && data_encoding::BASE64.decode(part.as_bytes()).is_ok())
+}
+
+/// Whether `value` has the form of a key wrapped by a symmetric key: AES-CBC-HMAC (type 2, a 16-byte IV, the
+/// ciphertext and a 32-byte MAC) or COSE (type 7, one piece), each piece canonical, padded base64.
+///
+/// Ref: <https://github.com/bitwarden/server/blob/341acc9d3d8988cec8fe05debfa6d557cf5ab749/src/Core/Utilities/EncryptedStringAttribute.cs#L19-L29>
+pub fn is_valid_symmetric_encrypted_string(value: &str) -> bool {
+    let (lengths, rest): (&[Option<usize>], &str) = match value.split_once('.') {
+        Some(("2", rest)) => (&[Some(16), None, Some(32)], rest),
+        Some(("7", rest)) => (&[None], rest),
+        _ => return false,
+    };
+    let parts: Vec<&str> = rest.split('|').collect();
+    parts.len() == lengths.len()
+        && parts.iter().zip(lengths).all(|(part, length)| {
+            data_encoding::BASE64
+                .decode(part.as_bytes())
+                .is_ok_and(|bytes| !bytes.is_empty() && length.is_none_or(|length| bytes.len() == length))
+        })
 }
 
 /// These are some tests to check that the implementations match

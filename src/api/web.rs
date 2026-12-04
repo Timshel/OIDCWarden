@@ -99,6 +99,7 @@ fn vaultwarden_css() -> EtagCached<String> {
         "sends_allowed": CONFIG.sends_allowed(),
         "remember_2fa_disabled": CONFIG.disable_2fa_remember(),
         "password_hints_allowed": CONFIG.password_hints_allowed(),
+        "passkey_login_available": crate::api::core::webauthn_login::passkey_login_available(),
         "signup_disabled": CONFIG.is_signup_disabled(),
         "webauthn_2fa_supported": CONFIG.is_webauthn_2fa_supported(),
         "yubico_enabled": CONFIG._enable_yubico() && CONFIG.yubico_client_id().is_some() && CONFIG.yubico_secret_key().is_some(),
@@ -115,10 +116,8 @@ fn vaultwarden_css() -> EtagCached<String> {
         }
     };
 
-    let css = match grass_compiler::from_string(
-        scss,
-        &grass_compiler::Options::default().style(grass_compiler::OutputStyle::Compressed),
-    ) {
+    let options = sasso_core::Options::default().with_style(sasso_core::OutputStyle::Compressed);
+    let css = match sasso_core::compile(&scss, &options) {
         Ok(css) => css,
         Err(e) => {
             // Something went wrong compiling the scss. Use the fallback
@@ -128,11 +127,7 @@ fn vaultwarden_css() -> EtagCached<String> {
             let scss = CONFIG
                 .render_fallback_template("scss/vaultwarden.scss", &css_options)
                 .expect("Fallback scss/vaultwarden.scss.hbs to render");
-            grass_compiler::from_string(
-                scss,
-                &grass_compiler::Options::default().style(grass_compiler::OutputStyle::Compressed),
-            )
-            .expect("SCSS to compile")
+            sasso_core::compile(&scss, &options).expect("SCSS to compile")
         }
     };
 
