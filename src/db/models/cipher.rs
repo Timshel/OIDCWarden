@@ -105,8 +105,8 @@ impl CipherAccessScope {
         }
     }
 
-    /// The access the v2 attachment upload asks for with `adminRequest`. It only picks which check runs, the
-    /// administrative one still needs a member who may edit any collection.
+    /// The access the v2 attachment upload asks for with `adminRequest`. The client picks it, so it grants nothing by
+    /// itself: only a member who may edit any collection reaches more with the administrative one.
     pub fn requested(admin_request: Option<bool>) -> Self {
         if admin_request == Some(true) {
             Self::OrganizationAdmin
@@ -638,7 +638,7 @@ impl Cipher {
             if !my_items.is_empty() {
                 CollectionCipher::delete_all_shared_by_organization(org_uuid, conn).await?;
                 let members = Membership::find_by_org(org_uuid, conn).await;
-                User::update_uuid_revisions(members.into_iter().map(|m| m.user_uuid).collect(), conn).await;
+                User::try_update_uuid_revisions(members.into_iter().map(|m| m.user_uuid).collect(), conn).await?;
             }
             Ok(())
         })

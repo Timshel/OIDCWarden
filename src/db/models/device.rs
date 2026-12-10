@@ -72,6 +72,16 @@ impl Device {
         crypto::encode_random_bytes::<64>(&BASE64URL)
     }
 
+    /// The last time this device logged in or refreshed its token, Bitwarden's `LastActivityDate`. The clients
+    /// show it as "Recently active" and sort the device list by it. `updated_at` is set when the device is created,
+    /// on every login and token refresh, and when the device registers a push token, so it serves as the same
+    /// timestamp, as it already does for the admin panel's "Last active".
+    ///
+    /// Ref: <https://github.com/bitwarden/server/blob/main/src/Api/Models/Response/DeviceResponseModel.cs>
+    pub fn last_activity_date(&self) -> String {
+        format_date(&self.updated_at)
+    }
+
     /// Matches upstream `DeviceExtensions.IsTrusted` / device list responses.
     pub fn is_trusted(&self) -> bool {
         self.encrypted_user_key.is_some() && self.encrypted_public_key.is_some() && self.encrypted_private_key.is_some()
@@ -92,6 +102,7 @@ impl Device {
             "type": self.atype,
             "identifier": self.uuid,
             "creationDate": format_date(&self.created_at),
+            "lastActivityDate": self.last_activity_date(),
             "isTrusted": self.is_trusted(),
             "encryptedUserKey": Self::enc_string_json(self.encrypted_user_key.as_ref()),
             "encryptedPublicKey": Self::enc_string_json(self.encrypted_public_key.as_ref()),
@@ -141,19 +152,21 @@ impl Device {
         matches!(
             DeviceType::from_i32(self.atype),
             DeviceType::ChromeBrowser
-                | DeviceType::FirefoxBrowser
-                | DeviceType::OperaBrowser
-                | DeviceType::EdgeBrowser
-                | DeviceType::IEBrowser
-                | DeviceType::UnknownBrowser
                 | DeviceType::DuckDuckGoBrowser
+                | DeviceType::EdgeBrowser
+                | DeviceType::FirefoxBrowser
+                | DeviceType::IEBrowser
+                | DeviceType::OperaBrowser
+                | DeviceType::SafariBrowser
+                | DeviceType::UnknownBrowser
+                | DeviceType::VivaldiBrowser
         )
     }
 
     pub fn is_desktop(&self) -> bool {
         matches!(
             DeviceType::from_i32(self.atype),
-            DeviceType::WindowsDesktop | DeviceType::MacOsDesktop | DeviceType::LinuxDesktop
+            DeviceType::WindowsDesktop | DeviceType::MacOsDesktop | DeviceType::LinuxDesktop | DeviceType::Uwp
         )
     }
 
@@ -161,9 +174,11 @@ impl Device {
         matches!(
             DeviceType::from_i32(self.atype),
             DeviceType::ChromeExtension
+                | DeviceType::EdgeExtension
                 | DeviceType::FirefoxExtension
                 | DeviceType::OperaExtension
-                | DeviceType::EdgeExtension
+                | DeviceType::SafariExtension
+                | DeviceType::VivaldiExtension
         )
     }
 
@@ -190,6 +205,7 @@ impl DeviceWithAuthRequest {
             "type": self.device.atype,
             "identifier": self.device.uuid,
             "creationDate": format_date(&self.device.created_at),
+            "lastActivityDate": self.device.last_activity_date(),
             "devicePendingAuthRequest": auth_request,
             "isTrusted": self.device.is_trusted(),
             "encryptedPublicKey": Device::enc_string_json(self.device.encrypted_public_key.as_ref()),

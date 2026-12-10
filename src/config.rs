@@ -759,9 +759,9 @@ make_config! {
         /// Icon redirect code |> The HTTP status code to use for redirects to an external icon service.
         /// The supported codes are 301 (legacy permanent), 302 (legacy temporary), 307 (temporary), and 308 (permanent).
         /// Temporary redirects are useful while testing different icon services, but once a service
-        /// has been decided on, consider using permanent redirects for cacheability. The legacy codes
-        /// are currently better supported by the Bitwarden clients.
-        icon_redirect_code:     u16,    true,   def,    302;
+        /// has been decided on, consider using permanent redirects for cacheability. The Android app
+        /// doesn't follow a 302 for icons.
+        icon_redirect_code:     u16,    true,   def,    307;
         /// Positive icon cache expiry |> Number of seconds to consider that an already cached icon is fresh. After this period, the icon will be refreshed
         icon_cache_ttl:         u32,    true,   def,    2_592_000;
         /// Negative icon cache expiry |> Number of seconds before trying to download an icon that failed again.
@@ -934,10 +934,10 @@ make_config! {
         sso_master_password_policy:     String, true,  option;
         /// Use SSO only for auth not the session lifecycle |> Use default Vaultwarden session lifecycle (Idle refresh token valid for 30days)
         sso_auth_only_not_session:      bool,   true,   def,    false;
-        /// Refresh role, orgs and groups on refresh_token |> Will call `user_info`, can be expensive since the client cam spam the refresh_token endpoint
-        sso_sync_on_refresh:            bool,   true,   def,    false;
         /// Trusted Device Encryption (TDE) for SSO |> When enabled, SSO token responses include `TrustedDeviceOption` per Bitwarden Identity (`UserDecryptionOptions`). Requires clients that support TDE. See: https://bitwarden.com/help/sso-decryption-options/
         sso_trusted_device_encryption:  bool,   true,   def,    false;
+        /// Refresh role, orgs and groups on refresh_token |> Will call `user_info`, can be expensive since the client cam spam the refresh_token endpoint
+        sso_sync_on_refresh:            bool,   true,   def,    false;
         /// Roles mapping |> Enable the mapping of roles (user/admin) from the access_token
         sso_roles_enabled:              bool,   true,   def,    false;
         /// Missing/Invalid roles default to user
@@ -1631,6 +1631,8 @@ pub const SUPPORTED_FEATURE_FLAGS: &[&str] = &[
     "enable-basic-auth-response",
     "fill-assist-targeting-rules",
     "ssh-agent-v2",
+    "ssh-ecdsa",
+    "post-quantum-ssh-keys",
     "windows-desktop-autotype",
     "windows-desktop-autotype-ga",
     // Key Management Team
@@ -1640,6 +1642,7 @@ pub const SUPPORTED_FEATURE_FLAGS: &[&str] = &[
     "macos-native-credential-sync",
     "enable-account-encryption-v2-jit-password-registration",
     "pm-27278-v2-password-registration",
+    "p384-passkeys",
     // Mobile Team
     "pm-34171-card-scanner",
     // Platform Team
@@ -1685,6 +1688,14 @@ impl Config {
         // Create merged config, config file overwrites env
         let mut overrides = Vec::new();
         let builder = env.merge(&usr, true, &mut overrides);
+
+        if builder.icon_blacklist_regex.is_some() || builder.icon_blacklist_non_global_ips.is_some() {
+            // We can't use warn! here because logging isn't setup yet.
+            println!(
+                "[DEPRECATED]: `ICON_BLACKLIST_REGEX` or `ICON_BLACKLIST_NON_GLOBAL_IPS` is set. Please use \
+                 `HTTP_REQUEST_BLOCK_REGEX` and `HTTP_REQUEST_BLOCK_NON_GLOBAL_IPS` instead."
+            );
+        }
 
         // Fill any missing with defaults
         let config = builder.build();

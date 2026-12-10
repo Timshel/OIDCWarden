@@ -8,11 +8,12 @@ use rocket::{
     serde::json::Json,
 };
 use serde_json::Value;
+use serde_valid::Validate;
 
 use crate::{
     CONFIG,
     api::{
-        AnonymousNotify, ApiResult, EmptyResult, JsonResult, LogOutReason, Notify, PasswordOrOtpData,
+        AnonymousNotify, ApiResult, EmptyResult, JsonResult, LogOutReason, Notify, PasswordOrOtpData, UpdateType,
         core::{accept_org_invite, log_user_event, two_factor::email},
         master_password_policy, push_logout_to_relay, register_push_device, unregister_push_device,
     },
@@ -24,7 +25,7 @@ use crate::{
             AuthRequest, AuthRequestId, Cipher, CipherId, Device, DeviceId, DeviceType, DeviceWithAuthRequest,
             EmergencyAccess, EmergencyAccessId, EventType, Folder, FolderId, Invitation, KeyId, Membership,
             MembershipId, OrgPolicy, OrgPolicyType, Organization, OrganizationId, Send, SendId, SignatureAlgorithm,
-            User, UserId, UserKdfType, UserSignatureKeyPair, WebauthnCredential,
+            SsoUser, User, UserId, UserKdfType, UserSignatureKeyPair, WebauthnCredential,
         },
     },
     mail,
@@ -597,11 +598,12 @@ pub async fn register(data: Json<RegisterData>, conn: DbConn) -> JsonResult {
     enforce_password_hint_setting(password_hint.as_ref())?;
     let account_keys = ValidatedAccountKeys::for_registration(data.account_keys, data.keys)?;
 
-    let existing_user = User::find_by_mail(&email, &conn).await;
+    let existing_user = SsoUser::find_by_mail(&email, &conn).await;
     let is_new_user = existing_user.is_none();
     let mut user = match existing_user {
-        Some(user) => {
-            if !user.password_hash.is_empty() {
+        Some((user, sso_user)) => {
+            // An account that an identity provider is linked to gets its master password after logging in with SSO
+            if !user.password_hash.is_empty() || sso_user.is_some() {
                 err!("Registration not allowed or user already exists")
             }
 
@@ -1178,16 +1180,17 @@ async fn post_kdf(data: Json<ChangeKdfData>, headers: Headers, conn: DbConn, nt:
     user.set_password(
         &data.authentication_data.master_password_authentication_hash,
         Some(data.unlock_data.master_key_wrapped_user_key),
-        true,
+        false,
         None,
         &conn,
     )
     .await?;
-    let save_result = user.save(&conn).await;
+    user.save(&conn).await?;
 
-    nt.send_logout(&user, Some(&headers.device), &conn).await;
+    nt.send_logout_with_reason(&user, None, Some(LogOutReason::KdfChange), &conn).await;
+    nt.send_user_update(UpdateType::SyncSettings, &user, None, &conn).await;
 
-    save_result
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1250,7 +1253,7 @@ struct MasterPasswordUnlockData {
     contained_key_id: Option<KeyId>,
 }
 
-/// The unlock data of both rotation endpoints. Device keys are ignored, as we don't support trusted devices.
+/// The unlock data of both rotation endpoints.
 ///
 /// Ref: <https://github.com/bitwarden/server/blob/9030c42bf7d8f9ac2ff9fee85c39588d5eb81499/src/Api/KeyManagement/Models/Requests/CommonUnlockDataRequestModel.cs#L7-L14>
 #[derive(Deserialize)]
@@ -1455,7 +1458,7 @@ fn validate_rotation_data(
     Ok(())
 }
 
-/// The keys a rotation re-shares the new user key with. The SDK needs all four lists, even when empty.
+/// The keys a rotation re-shares the new user key with.
 ///
 /// Ref: <https://github.com/bitwarden/server/blob/9030c42bf7d8f9ac2ff9fee85c39588d5eb81499/src/Core/KeyManagement/UserKey/Queries/KeyRotationDataQuery.cs#L14-L122>
 #[get("/accounts/key-management/key-rotation-data")]
@@ -1507,10 +1510,24 @@ async fn get_key_rotation_data(headers: Headers, conn: DbConn) -> JsonResult {
         }));
     }
 
+    let trusted_device_data: Vec<Value> = Device::find_by_user(user_id, &conn)
+        .await
+        .into_iter()
+        .filter(Device::is_trusted)
+        .map(|d| {
+            json!({
+                "id": d.uuid,
+                "encryptedPublicKey": d.encrypted_public_key,
+                "encryptedUserKey": d.encrypted_user_key,
+                "object": "trustedDeviceKeyData",
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "organizationPasswordResetKeyData": organization_data,
         "emergencyAccessKeyData": emergency_access_data,
-        "trustedDeviceKeyData": [],
+        "trustedDeviceKeyData": trusted_device_data,
         "passkeyKeyData": super::webauthn_login::rotation_key_data(user_id, &conn).await,
         "object": "keyRotationData",
     })))
@@ -1781,22 +1798,19 @@ async fn rotate_account(data: RotateData, headers: Headers, conn: DbConn, nt: No
         }
     }
 
+    for (passkey, encrypted_user_key, encrypted_public_key) in rotated_passkeys {
+        passkey.rotate_keys(encrypted_user_key, encrypted_public_key, &conn).await?;
+    }
+
     // Update device
     let mut device_updates: HashMap<DeviceId, UpdateDeviceKeysData> =
         data.unlock_data.device_key_unlock_data.into_iter().map(|d| (d.device_id.clone(), d)).collect();
-    for mut device in existing_devices {
+    for mut device in existing_devices.into_iter().filter(Device::is_trusted) {
         if let Some(update) = device_updates.remove(&device.uuid) {
             device.encrypted_public_key = Some(update.encrypted_public_key);
             device.encrypted_user_key = Some(update.encrypted_user_key);
             device.save(true, &conn).await?;
-        } else if device.is_trusted() {
-            device.lost_trust();
-            device.save(true, &conn).await?;
         }
-    }
-
-    for (passkey, encrypted_user_key, encrypted_public_key) in rotated_passkeys {
-        passkey.rotate_keys(encrypted_user_key, encrypted_public_key, &conn).await?;
     }
 
     // Update send data
@@ -2462,14 +2476,16 @@ async fn post_devices_untrust(headers: Headers, data: Json<DevicesUntrusted>, co
     let untrusted = data.into_inner();
     if !untrusted.devices.is_empty() {
         for device_id in untrusted.devices {
-            warn!("Cannot find user {} device {} to untrust", device_id, headers.user.email);
-
             if let Some(mut device) = Device::find_by_uuid_and_user(&device_id, &headers.user.uuid, &conn).await {
                 if device.lost_trust() {
                     device.save(true, &conn).await?;
                 }
             } else {
-                warn!("Cannot find user {} device {} to untrust", device_id, headers.user.email);
+                warn!(
+                    "Cannot find device {} of user {} to untrust",
+                    device_id.to_string().escape_debug(),
+                    headers.user.email
+                );
             }
         }
     }
@@ -2554,12 +2570,16 @@ async fn post_clear_device_token(device_id: DeviceId, ip: ClientIp, conn: DbConn
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Validate)] // Length are approximate, would need to be calculated, cf: https://github.com/bitwarden/server/blob/v2026.11.3/src/Core/Utilities/EncryptedStringAttribute.cs#L161
 struct DeviceKeysData {
     #[serde(alias = "EncryptedUserKey")]
+    #[validate(min_length = 52)] // AesCbc256_HmacSha256_B64: header (1) . iv (16) | ct (>0) | mac (32)
     encrypted_user_key: String,
     #[serde(alias = "EncryptedPublicKey")]
+    #[validate(min_length = 52)] // AesCbc256_HmacSha256_B64: header (1) . iv (16) | ct (>0) | mac (32)
     encrypted_public_key: String,
     #[serde(alias = "EncryptedPrivateKey")]
+    #[validate(min_length = 3)] // Rsa2048_OaepSha1_B64: header (1) . ct (>0)
     encrypted_private_key: String,
 }
 
@@ -2578,9 +2598,13 @@ async fn put_device_keys(
     let mut device = headers.device;
     let data = data.into_inner();
 
-    device.encrypted_user_key = Some(data.encrypted_user_key).filter(|k| !k.is_empty());
-    device.encrypted_public_key = Some(data.encrypted_public_key).filter(|k| !k.is_empty());
-    device.encrypted_private_key = Some(data.encrypted_private_key).filter(|k| !k.is_empty());
+    if let Err(err) = data.validate() {
+        err_code!(format!("Unprocessable request: {:?}", err), Status::UnprocessableEntity.code);
+    }
+
+    device.encrypted_user_key = Some(data.encrypted_user_key);
+    device.encrypted_public_key = Some(data.encrypted_public_key);
+    device.encrypted_private_key = Some(data.encrypted_private_key);
     device.save(true, &conn).await?;
 
     Ok(Json(device.to_json()))
@@ -2703,7 +2727,7 @@ async fn put_auth_request(
         auth_request.response_device_id = Some(data.device_identifier.clone());
         auth_request.save(&conn).await?;
 
-        ant.send_auth_response(&auth_request.user_uuid, &auth_request.uuid).await;
+        ant.send_auth_response(&auth_request.user_uuid, &auth_request.uuid);
         nt.send_auth_response(&auth_request.user_uuid, &auth_request.uuid, &headers.device, &conn).await;
 
         log_user_event(

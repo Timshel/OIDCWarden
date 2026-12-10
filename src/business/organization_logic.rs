@@ -6,8 +6,8 @@ use crate::{
     auth::ClientIp,
     db::DbConn,
     db::models::{
-        Collection, CollectionUser, CustomPermission, Device, EventType, Group, GroupId, GroupUser, Membership,
-        MembershipId, MembershipStatus, MembershipType, OrgPolicy, Organization, OrganizationId, User, UserId,
+        Collection, CollectionUser, CustomPermission, Device, EventType, GroupId, GroupUser, Membership, MembershipId,
+        MembershipStatus, MembershipType, OrgPolicy, Organization, OrganizationId, User, UserId,
     },
     mail,
 };
@@ -48,29 +48,13 @@ pub async fn invite(
     // If no accessAll, add the collections received
     if !access_all {
         for col in collections {
-            match Collection::find_by_uuid_and_org(&col.id, &org.uuid, conn).await {
-                None => err!("Collection not found in Organization"),
-                Some(collection) => {
-                    CollectionUser::save(
-                        &user.uuid,
-                        &collection.uuid,
-                        col.read_only,
-                        col.hide_passwords,
-                        col.manage,
-                        conn,
-                    )
-                    .await?;
-                }
-            }
+            CollectionUser::save(&user.uuid, &col.id, col.read_only, col.hide_passwords, col.manage, conn).await?;
         }
     }
 
     new_member.save(conn).await?;
 
     for group_id in groups {
-        if Group::find_by_uuid_and_org(group_id, &org.uuid, conn).await.is_none() {
-            err!("Group not found in Organization")
-        }
         let group_entry = GroupUser::new(group_id.clone(), new_member.uuid.clone());
         group_entry.save(conn).await?;
     }
@@ -148,6 +132,8 @@ pub async fn restore_member(
 ) -> EmptyResult {
     member.restore();
     OrgPolicy::check_user_allowed(member, "restore this user", conn).await?;
+    // This check is also done at accept_invite, _confirm_invite, _activate_member, edit_member, admin::update_membership_type
+    // This check need to be done after restoring to work with the correct status
     member.save(conn).await?;
 
     log_event(
@@ -191,36 +177,46 @@ pub async fn set_membership_type(
         }
     }
 
+    // A Manager whose permissions are changed only becomes a Custom member if that keeps what they may do
+    if new_type == MembershipType::Custom
+        && let Some(permissions) = &custom_permissions
+        && let Some(loss) = member.custom_role_conversion_loss(permissions, conn).await
+    {
+        err!(loss)
+    }
+
     // Upstream creates the My Items collection of a member demoted from Owner or Admin
     let demoted = member.atype >= MembershipType::Admin && new_type < MembershipType::Admin;
-    member.set_type(new_type);
-    member.access_all = access_all;
-    if let Some(permissions) = custom_permissions.as_ref().filter(|_| new_type == MembershipType::Custom) {
-        member.set_custom_permissions(permissions);
-    }
+    member.change_type(new_type, access_all, custom_permissions.as_ref(), conn).await?;
 
-    // This check is also done at accept_invite, _confirm_invite, _activate_member, edit_member, admin::update_membership_type
-    OrgPolicy::check_user_allowed(member, "modify", conn).await?;
+    // In one transaction, since the access is removed and added again row by row: a failure must not leave the member
+    // half updated. Like upstream, the update is only logged once it is stored.
+    conn.transaction(async || {
+        // Delete all the odd collections, but keep the member's My Items
+        CollectionUser::delete_all_but_my_items_by_user_and_org(&member.user_uuid, &member.org_uuid, conn).await?;
 
-    // Delete all the odd collections, but keep the member's My Items
-    CollectionUser::delete_all_but_my_items_by_user_and_org(&member.user_uuid, &member.org_uuid, conn).await?;
-
-    // If no accessAll, add the collections received
-    if !access_all {
-        for col in posted_collections {
-            CollectionUser::save(&member.user_uuid, &col.id, col.read_only, col.hide_passwords, col.manage, conn)
-                .await?;
+        // If no accessAll, add the collections received
+        if !member.access_all {
+            for col in posted_collections {
+                CollectionUser::save(&member.user_uuid, &col.id, col.read_only, col.hide_passwords, col.manage, conn)
+                    .await?;
+            }
         }
-    }
 
-    GroupUser::delete_all_by_member(&member.uuid, conn).await?;
+        GroupUser::delete_all_by_member(&member.uuid, conn).await?;
 
-    for group_id in groups {
-        if Group::find_by_uuid_and_org(&group_id, &member.org_uuid, conn).await.is_none() {
-            err!("Group not found in Organization")
+        for group_id in groups {
+            let group_entry = GroupUser::new(group_id, member.uuid.clone());
+            group_entry.save(conn).await?;
         }
-        let group_entry = GroupUser::new(group_id, member.uuid.clone());
-        group_entry.save(conn).await?;
+
+        member.save(conn).await
+    })
+    .await?;
+
+    // Only once the demotion is stored, like upstream, see `confirm_invite_impl()`
+    if demoted {
+        Collection::create_default_user_collection(member, default_user_collection_name, conn).await?;
     }
 
     log_event(
@@ -233,13 +229,6 @@ pub async fn set_membership_type(
         conn,
     )
     .await;
-
-    member.save(conn).await?;
-
-    // Only once the demotion is stored, like upstream, see `confirm_invite_impl()`
-    if demoted {
-        Collection::create_default_user_collection(member, default_user_collection_name, conn).await?;
-    }
 
     Ok(())
 }

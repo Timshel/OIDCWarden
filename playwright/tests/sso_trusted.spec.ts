@@ -1,6 +1,6 @@
 import { test, expect, type TestInfo } from '@playwright/test';
 
-import { logNewUser, logUser } from './setups/sso';
+import { keycloak, landing, logNewUser, logUser } from './setups/sso';
 import { activateTOTP, disableTOTP } from './setups/2fa';
 import * as utils from "../global-utils";
 
@@ -20,17 +20,9 @@ test.afterAll('Teardown', async ({}) => {
 });
 
 export async function startTrusted(test: Test, page: Page) {
-    await test.step('Landing page', async () => {
-        await utils.cleanLanding(page);
-        await page.getByRole('button', { name: 'Continue' }).click();
-    });
+    await landing(test, page, users.user1, { override: true });
 
-    await test.step('Keycloak login', async () => {
-        await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
-        await page.getByLabel(/Username/).fill(users.user1.name);
-        await page.getByLabel('Password', { exact: true }).fill(users.user1.password);
-        await page.getByRole('button', { name: 'Sign In' }).click();
-    });
+    await keycloak(test, page, users.user1);
 
     await test.step('Approval required', async () => {
         await expect(page.getByRole('heading', { name: 'Device approval required' })).toBeVisible();

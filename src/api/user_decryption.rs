@@ -17,7 +17,7 @@ pub async fn build_sync_user_decryption(user: &User, device: &Device, conn: &DbC
 }
 
 // Bitwarden only builds trusted-device options when SSO Identity context exists (authorization_code grant).
-// Do not return the Trusted information if there is not master password (otherwise onboarding does not allow setting one)
+// Do not return the Trusted information if there is no master password (otherwise onboarding does not allow setting one)
 pub async fn build_token_user_decryption_options(
     user: &User,
     device: &Device,
@@ -45,7 +45,7 @@ pub async fn build_token_user_decryption_options(
     let mut out = json!({
         "hasMasterPassword": has_master_password,
         "masterPasswordUnlock": master_password_unlock,
-        "object": "userDecryptionOptions"
+        "object": "userDecryptionOptions",
     });
 
     // Upstream omits these when unset rather than sending null

@@ -116,7 +116,7 @@ test('Validation', async ({ browser, page }) => {
         await page.getByRole('link', { name: 'Send' }).click();
         await expect(page.locator('#main-content').getByText('Send', { exact: true })).toBeVisible();
 
-        await page.getByRole('button', { name: ' New', exact: true }).click();
+        await page.getByRole('button', { name: ' Create', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Text' }).click();
 
         await page.getByRole('textbox', { name: 'Send name * (required)' }).fill('Email');
