@@ -47,8 +47,9 @@ export async function policies(test, page: Page, name: string) {
     });
 }
 
+// The switch's thumb covers its input
 export async function enablePolicy(page: Page) {
-    await page.getByRole('checkbox', { name: 'Turn on' }).or(page.getByRole('switch', { name: 'Enable policy' })).check({ force: true });
+    await page.getByRole('switch', { name: 'Enable policy' }).check({ force: true });
 }
 
 export async function members(test, page: Page, name: string) {
@@ -76,9 +77,9 @@ export async function invite(test, page: Page, name: string, email: string) {
 
         await page.getByRole('combobox', { name: 'Collections', exact: true }).click();
         await page.getByLabel('Options List').getByText('Default collection').click();
-        await page.getByRole('columnheader', { name: 'Collection' }).click();
+        await page.getByRole('columnheader', { name: 'Collection', exact: true }).click();
 
-        await page.getByRole('button', { name: 'invite' }).click();
+        await page.getByRole('button', { name: 'Invite', exact: true }).click();
         await utils.checkNotification(page, 'User(s) invited');
     });
 }

@@ -126,7 +126,7 @@ async fn login(
             let tokens = auth::SendTokens::generate_tokens(
                 data.send_id.as_ref().unwrap(),
                 data.password_hash_b64,
-                data.email.map(|e| e.to_lowercase()),
+                data.email.map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()),
                 data.otp,
                 &client_header.ip,
                 &conn,

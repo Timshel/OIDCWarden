@@ -3,11 +3,11 @@ import { MailDev } from 'maildev';
 
 import * as utils from "../global-utils";
 import * as orgs from './setups/orgs';
-import { logNewUser, logUser } from './setups/sso';
+import { enrollment, keycloak, landing, logNewUser, logUser } from './setups/sso';
 
 let users = utils.loadEnv();
 
-let mailServer, mail1Buffer, mail2Buffer, mail3Buffer;
+let mailServer, mail1Buffer, mail2Buffer, mail3Buffer, mail4Buffer;
 
 test.beforeAll('Setup', async ({ browser }, testInfo: TestInfo) => {
     mailServer = new MailDev({
@@ -27,11 +27,12 @@ test.beforeAll('Setup', async ({ browser }, testInfo: TestInfo) => {
     mail1Buffer = mailServer.buffer(users.user1.email);
     mail2Buffer = mailServer.buffer(users.user2.email);
     mail3Buffer = mailServer.buffer(users.user3.email);
+    mail4Buffer = mailServer.buffer(users.user4.email);
 });
 
 test.afterAll('Teardown', async ({}) => {
     utils.stopVault();
-    [mail1Buffer, mail2Buffer, mail3Buffer, mailServer].map((m) => m?.close());
+    [mail1Buffer, mail2Buffer, mail3Buffer, mail4Buffer, mailServer].map((m) => m?.close());
 });
 
 test('Create user3', async ({ page }) => {
@@ -45,6 +46,7 @@ test('Invite users', async ({ page }) => {
     await orgs.members(test, page, '/Test');
     await orgs.invite(test, page, '/Test', users.user2.email);
     await orgs.invite(test, page, '/Test', users.user3.email);
+    await orgs.invite(test, page, '/Test', users.user4.email);
 });
 
 test('invited with new account', async ({ page }) => {
@@ -58,19 +60,9 @@ test('invited with new account', async ({ page }) => {
         await page.goto(link);
     });
 
-    await test.step('Keycloak login', async () => {
-        await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
-        await page.getByLabel(/Username/).fill(users.user2.name);
-        await page.getByLabel('Password', { exact: true }).fill(users.user2.password);
-        await page.getByRole('button', { name: 'Sign In' }).click();
-    });
+    await keycloak(test, page, users.user2);
 
-    await test.step('Create Vault account', async () => {
-        await expect(page.getByRole('heading', { name: 'Join organisation' })).toBeVisible();
-        await page.getByRole('textbox', { name: 'Master password * (required)', exact: true }).fill(users.user2.password);
-        await page.getByRole('textbox', { name: 'Confirm master password * (' }).fill(users.user2.password);
-        await page.getByRole('button', { name: 'Create account' }).click();
-    });
+    await enrollment(test, page, users.user2);
 
     await test.step('Default vault page', async () => {
         await expect(page).toHaveTitle('Vaults | OIDCWarden Web');
@@ -81,6 +73,25 @@ test('invited with new account', async ({ page }) => {
 
     await test.step('Check mails', async () => {
         await mail2Buffer.expect((m) => m.subject.includes("New Device Logged"));
+        await mail1Buffer.expect((m) => m.subject === "Invitation to /Test accepted");
+    });
+});
+
+test('Default enrollment', async ({ page }) => {
+    await landing(test, page, users.user4);
+    await keycloak(test, page, users.user4);
+
+    await enrollment(test, page, users.user4);
+
+    await test.step('Default vault page', async () => {
+        await expect(page).toHaveTitle('Vaults | OIDCWarden Web');
+
+        await utils.checkNotification(page, 'Account successfully created!');
+        await utils.checkNotification(page, 'Invitation accepted');
+    });
+
+    await test.step('Check mails', async () => {
+        await mail4Buffer.expect((m) => m.subject.includes("New Device Logged"));
         await mail1Buffer.expect((m) => m.subject === "Invitation to /Test accepted");
     });
 });
@@ -96,12 +107,7 @@ test('invited with existing account', async ({ page }) => {
         await page.goto(link);
     });
 
-    await test.step('Keycloak login', async () => {
-        await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
-        await page.getByLabel(/Username/).fill(users.user3.name);
-        await page.getByLabel('Password', { exact: true }).fill(users.user3.password);
-        await page.getByRole('button', { name: 'Sign In' }).click();
-    });
+    await keycloak(test, page, users.user3);
 
     await test.step('Unlock vault', async () => {
         await expect(page).toHaveTitle('OIDCWarden Web');

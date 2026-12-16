@@ -38,6 +38,19 @@ export async function keycloak(
     });
 }
 
+export async function enrollment(
+    test: Test,
+    page: Page,
+    user: { name: string, password: string }
+){
+    await test.step('Create Vault account', async () => {
+        await expect(page.getByRole('heading', { name: 'Join organisation' })).toBeVisible();
+        await page.getByRole('textbox', { name: 'Master password * (required)', exact: true }).fill(user.password);
+        await page.getByRole('textbox', { name: 'Confirm master password * (' }).fill(user.password);
+        await page.getByRole('button', { name: 'Create account' }).click();
+    });
+}
+
 /**
  * If a MailBuffer is passed it will be used and consume the expected emails
  */
@@ -52,12 +65,7 @@ export async function logNewUser(
 
         await keycloak(test, page, user);
 
-        await test.step('Create Vault account', async () => {
-            await expect(page.getByRole('heading', { name: 'Join organisation' })).toBeVisible();
-            await page.getByRole('textbox', { name: 'Master password * (required)', exact: true }).fill(user.password);
-            await page.getByRole('textbox', { name: 'Confirm master password * (' }).fill(user.password);
-            await page.getByRole('button', { name: 'Create account' }).click();
-        });
+        await enrollment(test, page, user);
 
         await test.step('Default vault page', async () => {
             await expect(page).toHaveTitle('Vaults | OIDCWarden Web');
