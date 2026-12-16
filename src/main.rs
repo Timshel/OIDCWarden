@@ -203,6 +203,7 @@ fn parse_args() {
 
 fn install_rustls_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .install_default()
             .expect("failed to install rustls ring crypto provider");

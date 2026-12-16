@@ -561,6 +561,7 @@ mod tests {
 
     fn test_client(base: &str) -> Client {
         // main() installs this at startup. Err means another test already installed it.
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider().install_default().ok();
         let core_client = TestClient::new(
             ClientId::new("vaultwarden".to_owned()),
@@ -714,6 +715,7 @@ mod tests {
         .set_token_endpoint(Some(TokenUrl::new(format!("{base}/token")).unwrap()))
         .set_userinfo_endpoint(Some(UserInfoUrl::new(format!("{base}/userinfo")).unwrap()));
         let status = |metadata: CoreProviderMetadata| {
+            #[allow(deprecated)]
             rustls::crypto::ring::default_provider().install_default().ok();
             let http_client = OidcHttpClient {
                 client: reqwest::Client::new(),
