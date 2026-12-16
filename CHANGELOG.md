@@ -1,5 +1,14 @@
 # Changelog
 
+# v2026.11.2-1
+
+- Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.10.1-2`
+- Integrate latest change from `Vaultwarden` up to [f05af26b](https://github.com/dani-garcia/vaultwarden/commits/f05af26b)
+  - :warning: Include database migrations, backup before updating.
+  - Organization collection handling is improved.
+    `EXPERIMENTAL_CUSTOM_ROLES`: Enables the Custom member role with granular permissions for organizations.
+  - Add passkey login (unless `SSO_ONLY` is activated).
+
 # v2026.11.0-2
 
 - Drop the extension `subversion` (`x.x.x.1`) which is not Semver compliant
