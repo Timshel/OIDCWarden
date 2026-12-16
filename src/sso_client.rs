@@ -4,19 +4,20 @@ use openidconnect::{
     AccessToken, AdditionalClaims, AsyncHttpClient, AuthDisplay, AuthPrompt, AuthType, AuthenticationContextClass,
     AuthenticationFlow, AuthorizationCode, AuthorizationRequest, ClientId, ClientSecret, CsrfToken,
     EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpClientError, HttpRequest, HttpResponse,
-    IdTokenClaims, IdTokenFields, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RefreshToken,
-    RequestTokenError, ResponseType, Scope, StandardErrorResponse, StandardTokenResponse, SubjectIdentifier,
-    UserInfoClaims, UserInfoError,
+    IdTokenClaims, IdTokenFields, IntrospectionUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    ProviderMetadata, RefreshToken, RequestTokenError, ResponseType, Scope, StandardErrorResponse,
+    StandardTokenResponse, SubjectIdentifier, UserInfoClaims, UserInfoError,
     core::{
-        CoreAuthDisplay, CoreAuthPrompt, CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim,
-        CoreIdTokenVerifier, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
-        CoreProviderMetadata, CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
-        CoreTokenIntrospectionResponse, CoreTokenType,
+        CoreAuthDisplay, CoreAuthPrompt, CoreClaimName, CoreClaimType, CoreClientAuthMethod, CoreErrorResponseType,
+        CoreGenderClaim, CoreGrantType, CoreIdTokenVerifier, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
+        CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm, CoreResponseMode, CoreResponseType, CoreRevocableToken,
+        CoreRevocationErrorResponse, CoreSubjectIdentifierType, CoreTokenIntrospectionResponse, CoreTokenType,
     },
     http,
 };
 use regex::Regex;
 use serde_json::Value;
+use serde_with::{DefaultOnError, serde_as};
 use url::Url;
 
 use crate::{
@@ -37,6 +38,35 @@ static CLIENT_CACHE: LazyLock<moka::sync::Cache<&'static str, Client>> = LazyLoc
 });
 static REFRESH_CACHE: LazyLock<moka::future::Cache<String, RefreshResult>> =
     LazyLock::new(|| moka::future::Cache::builder().max_capacity(1000).time_to_live(Duration::from_secs(30)).build());
+
+#[serde_as]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct AdditionalProviderMetadata {
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnError")]
+    pub introspection_endpoint: Option<IntrospectionUrl>,
+
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnError")]
+    pub introspection_endpoint_auth_methods_supported: Option<Vec<CoreClientAuthMethod>>,
+}
+
+impl openidconnect::AdditionalProviderMetadata for AdditionalProviderMetadata {}
+
+pub type CustomProviderMetadata = ProviderMetadata<
+    AdditionalProviderMetadata,
+    CoreAuthDisplay,
+    CoreClientAuthMethod,
+    CoreClaimName,
+    CoreClaimType,
+    CoreGrantType,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm,
+    CoreJsonWebKey,
+    CoreResponseMode,
+    CoreResponseType,
+    CoreSubjectIdentifierType,
+>;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct AllAdditionalClaims {
@@ -112,6 +142,7 @@ type RefreshResult = Result<RefreshTokenResponse, (u16, String)>;
 pub struct Client {
     pub http_client: OidcHttpClient,
     pub core_client: CustomClient,
+    additional_metadata: AdditionalProviderMetadata,
 }
 
 #[derive(Clone)]
@@ -178,7 +209,7 @@ impl Client {
             Ok(client) => client,
         };
 
-        let provider_metadata = match CoreProviderMetadata::discover_async(issuer_url, &http_client).await {
+        let provider_metadata = match CustomProviderMetadata::discover_async(issuer_url, &http_client).await {
             Err(err) => err_code!(format!("Failed to discover OpenID provider: {err}"), 503),
             Ok(metadata) => metadata,
         };
@@ -189,11 +220,12 @@ impl Client {
     // Metadata Vaultwarden cannot use is a provider configuration problem, not a rejection of the
     // session: answer 503 like a failed discovery so sessions resume once the provider is fixed.
     fn from_metadata(
-        provider_metadata: CoreProviderMetadata,
+        provider_metadata: CustomProviderMetadata,
         client_id: ClientId,
         client_secret: ClientSecret,
         http_client: OidcHttpClient,
     ) -> ApiResult<Self> {
+        let additional_metadata = provider_metadata.additional_metadata().to_owned();
         let auth_methods: Option<HashSet<CoreClientAuthMethod>> = provider_metadata
             .token_endpoint_auth_methods_supported()
             .map(|v| v.iter().map(ToOwned::to_owned).collect());
@@ -230,6 +262,7 @@ impl Client {
         Ok(Self {
             http_client,
             core_client,
+            additional_metadata,
         })
     }
 
@@ -431,6 +464,27 @@ impl Client {
             )),
         }
     }
+
+    pub async fn introspect(&self, refresh_token: &str) -> Option<CoreTokenIntrospectionResponse> {
+        if let Some(ref introspection_url) = self.additional_metadata.introspection_endpoint {
+            let mut client = self.core_client.clone().set_introspection_url(introspection_url.clone());
+            let token = AccessToken::new(refresh_token.to_owned());
+
+            if let Some(ref am) = self.additional_metadata.introspection_endpoint_auth_methods_supported
+                && !am.is_empty()
+            {
+                if am.contains(&CoreClientAuthMethod::ClientSecretBasic) {
+                    client = client.set_auth_type(AuthType::BasicAuth); // Default
+                } else if am.contains(&CoreClientAuthMethod::ClientSecretPost) {
+                    client = client.set_auth_type(AuthType::RequestBody);
+                }
+            }
+
+            client.introspect(&token).set_token_type_hint("refresh_token").request_async(&self.http_client).await.ok()
+        } else {
+            None
+        }
+    }
 }
 
 trait AuthorizationRequestExt<'a> {
@@ -578,6 +632,10 @@ mod tests {
                 client: reqwest::Client::new(),
             },
             core_client,
+            additional_metadata: AdditionalProviderMetadata {
+                introspection_endpoint: None,
+                introspection_endpoint_auth_methods_supported: None,
+            },
         }
     }
 
@@ -698,23 +756,26 @@ mod tests {
     #[test]
     fn test_unusable_provider_metadata() {
         use openidconnect::{
-            EmptyAdditionalProviderMetadata, JsonWebKeySetUrl, ResponseTypes,
+            JsonWebKeySetUrl, ResponseTypes,
             core::{CoreJwsSigningAlgorithm, CoreResponseType, CoreSubjectIdentifierType},
         };
 
         let base = "https://idp.example.com";
-        let metadata = CoreProviderMetadata::new(
+        let metadata = CustomProviderMetadata::new(
             IssuerUrl::new(base.to_owned()).unwrap(),
             AuthUrl::new(format!("{base}/auth")).unwrap(),
             JsonWebKeySetUrl::new(format!("{base}/jwks")).unwrap(),
             vec![ResponseTypes::new(vec![CoreResponseType::Code])],
             vec![CoreSubjectIdentifierType::Public],
             vec![CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256],
-            EmptyAdditionalProviderMetadata::default(),
+            AdditionalProviderMetadata {
+                introspection_endpoint: None,
+                introspection_endpoint_auth_methods_supported: None,
+            },
         )
         .set_token_endpoint(Some(TokenUrl::new(format!("{base}/token")).unwrap()))
         .set_userinfo_endpoint(Some(UserInfoUrl::new(format!("{base}/userinfo")).unwrap()));
-        let status = |metadata: CoreProviderMetadata| {
+        let status = |metadata: CustomProviderMetadata| {
             #[allow(deprecated)]
             rustls::crypto::ring::default_provider().install_default().ok();
             let http_client = OidcHttpClient {

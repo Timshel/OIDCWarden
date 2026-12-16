@@ -516,25 +516,49 @@ pub async fn redeem(
         error!("Failure during sso organization sync: {err}");
     }
 
+    let refresh_token = if let Some(rt) = auth_user.refresh_token.as_ref() {
+        let client = Client::cached().await?;
+        Some(refresh_token_exp(&client, rt.to_owned()).await?)
+    } else {
+        None
+    };
+
     let is_admin = auth_user.is_admin();
-    create_auth_tokens(
-        device,
-        user,
-        client_id,
-        auth_user.refresh_token,
-        auth_user.access_token,
-        auth_user.expires_in,
-        is_admin,
-    )
+    create_auth_tokens(device, user, client_id, refresh_token, auth_user.access_token, auth_user.expires_in, is_admin)
+}
+
+async fn refresh_token_exp(client: &Client, refresh_token: String) -> ApiResult<(String, i64, i64)> {
+    use openidconnect::TokenIntrospectionResponse;
+
+    let (nbf, exp) = match decode_token_claims("refresh_token", &refresh_token) {
+        Err(_) => {
+            let r = client.introspect(&refresh_token).await.filter(|r| r.active());
+            let time_now = Utc::now();
+
+            (
+                r.as_ref().and_then(|n| n.nbf().map(|d| d.timestamp())).unwrap_or_else(|| time_now.timestamp()),
+                r.as_ref().and_then(|e| e.exp().map(|d| d.timestamp())).unwrap_or_else(|| {
+                    let exp = (time_now + DEFAULT_REFRESH_VALIDITY).timestamp();
+                    debug!("Non jwt refresh_token (expiration set to {exp})");
+                    exp
+                }),
+            )
+        }
+        Ok(refresh_payload) => {
+            debug!("Refresh_payload: {refresh_payload:?}");
+            (refresh_payload.nbf(), refresh_payload.exp)
+        }
+    };
+    Ok((refresh_token, nbf, exp))
 }
 
 // We always return a refresh_token (with no refresh_token some secrets are not displayed in the web front).
 // If there is no SSO refresh_token, we keep the access_token to be able to call user_info to check for validity
-pub fn create_auth_tokens(
+fn create_auth_tokens(
     device: &Device,
     user: &User,
     client_id: Option<String>,
-    refresh_token: Option<String>,
+    refresh_token: Option<(String, i64, i64)>,
     access_token: String,
     expires_in: Option<Duration>,
     is_admin: bool,
@@ -559,24 +583,13 @@ pub fn create_auth_tokens(
 
 fn create_auth_tokens_impl(
     device: &Device,
-    refresh_token: Option<String>,
+    refresh_token: Option<(String, i64, i64)>,
     access_claims: auth::LoginJwtClaims,
     access_token: String,
     is_admin: bool,
 ) -> ApiResult<AuthTokens> {
-    let (nbf, exp, token) = if let Some(rt) = refresh_token {
-        match decode_token_claims("refresh_token", &rt) {
-            Err(_) => {
-                let time_now = Utc::now();
-                let exp = (time_now + DEFAULT_REFRESH_VALIDITY).timestamp();
-                debug!("Non jwt refresh_token (expiration set to {exp})");
-                (time_now.timestamp(), exp, TokenWrapper::Refresh(rt))
-            }
-            Ok(refresh_payload) => {
-                debug!("Refresh_payload: {refresh_payload:?}");
-                (refresh_payload.nbf(), refresh_payload.exp, TokenWrapper::Refresh(rt))
-            }
-        }
+    let (nbf, exp, token) = if let Some((rt, nbf, exp)) = refresh_token {
+        (nbf, exp, TokenWrapper::Refresh(rt))
     } else {
         debug!("No refresh_token present");
         (access_claims.nbf, access_claims.exp, TokenWrapper::Access(access_token))
@@ -628,11 +641,17 @@ pub async fn exchange_refresh_token(
                 }
             }
 
+            let refresh_token_data = if let Some(nrt) = new_refresh_token {
+                refresh_token_exp(&client, nrt).await?
+            } else {
+                (refresh_token, refresh_claims.nbf, refresh_claims.exp)
+            };
+
             create_auth_tokens(
                 device,
                 user,
                 client_id,
-                new_refresh_token.or(Some(refresh_token)),
+                Some(refresh_token_data),
                 access_token.secret().clone(),
                 expires_in,
                 is_admin,
