@@ -1,8 +1,8 @@
 # Changelog
 
-# v2026.11.2-1
+# v2026.11.5-1
 
-- Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.10.1-2`
+- Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.11.5-1`
 - Integrate latest change from `Vaultwarden` up to [f05af26b](https://github.com/dani-garcia/vaultwarden/commits/f05af26b)
   - :warning: Include database migrations, backup before updating.
   - Organization collection handling is improved.
