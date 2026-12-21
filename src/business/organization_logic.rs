@@ -45,19 +45,21 @@ pub async fn invite(
     new_member.atype = membership_type as i32;
     new_member.status = membership_status.clone() as i32;
 
-    // If no accessAll, add the collections received
-    if !access_all {
-        for col in collections {
-            CollectionUser::save(&user.uuid, &col.id, col.read_only, col.hide_passwords, col.manage, conn).await?;
+    // The membership and the access it was invited with are saved together, before the invitation mail, like
+    // upstream: a failure must not leave the member with part of their collections and groups
+    conn.transaction(async || {
+        new_member.save(conn).await?;
+        if !access_all {
+            for col in collections {
+                CollectionUser::save(&user.uuid, &col.id, col.read_only, col.hide_passwords, col.manage, conn).await?;
+            }
         }
-    }
-
-    new_member.save(conn).await?;
-
-    for group_id in groups {
-        let group_entry = GroupUser::new(group_id.clone(), new_member.uuid.clone());
-        group_entry.save(conn).await?;
-    }
+        for group_id in groups {
+            GroupUser::new(group_id.clone(), new_member.uuid.clone()).save(conn).await?;
+        }
+        Ok(())
+    })
+    .await?;
 
     log_event(EventType::OrganizationUserInvited, &new_member.uuid, &org.uuid, act_user_id, device.atype, &ip.ip, conn)
         .await;
@@ -66,18 +68,14 @@ pub async fn invite(
         match membership_status {
             MembershipStatus::Invited if auto && CONFIG.organization_invite_auto_accept() => (),
             MembershipStatus::Invited => {
-                if let Err(e) = mail::send_invite(
+                mail::send_invite(
                     user,
                     org.uuid.clone(),
                     new_member.uuid.clone(),
                     &org.name,
                     new_member.invited_by_email.clone(),
                 )
-                .await
-                {
-                    new_member.delete(conn).await?;
-                    err!(format!("Error sending invite: {e:?} "));
-                }
+                .await?;
             }
             MembershipStatus::Accepted => {
                 mail::send_enrolled(&user.email, &org.name).await?;

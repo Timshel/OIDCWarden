@@ -18,6 +18,7 @@ use crate::{
         member_may,
     },
     business::organization_logic,
+    crypto::{rsa_private_key, rsa_spki_der},
     db::{
         DbConn,
         models::{
@@ -1026,7 +1027,6 @@ async fn get_org_details_impl(
     let mut cipher_sync_data = CipherSyncData::new(user_id, CipherSyncType::Organization, conn).await;
     // Every cipher of the organization is listed, so list every collection of them too. The My Items ones are
     // sorted out below.
-    cipher_sync_data.cipher_collections = HashMap::new();
     for (cipher_id, collection_id) in Cipher::get_collections_with_cipher_by_organization(org_id, conn).await {
         cipher_sync_data.cipher_collections.entry(cipher_id).or_default().push(collection_id);
     }
@@ -1335,7 +1335,6 @@ async fn send_invite(
     };
 
     for email in &data.emails {
-        let mut user_created = false;
         let user = match User::find_by_mail(email, &conn).await {
             None => {
                 if !CONFIG.invitations_allowed() {
@@ -1352,7 +1351,6 @@ async fn send_invite(
 
                 let mut new_user = User::new(email, None);
                 new_user.save(&conn).await?;
-                user_created = true;
                 new_user
             }
             Some(user) => {
@@ -1363,7 +1361,7 @@ async fn send_invite(
             }
         };
 
-        if let Err(e) = organization_logic::invite(
+        organization_logic::invite(
             &headers.user.uuid,
             &headers.device,
             &headers.ip,
@@ -1378,14 +1376,7 @@ async fn send_invite(
             false,
             &conn,
         )
-        .await
-        {
-            // Upon error delete the user, invite and org member records when needed
-            if user_created {
-                user.delete(&conn).await?;
-            }
-            return Err(e);
-        }
+        .await?;
     }
 
     Ok(())
@@ -3033,7 +3024,7 @@ async fn restore_member_impl(
         err!("Organization not found", "Organization id's do not match");
     }
     match Membership::find_by_uuid_and_org(member_id, org_id, conn).await {
-        Some(mut member) if member.status < MembershipStatus::Accepted as i32 => {
+        Some(mut member) if member.status < MembershipStatus::Invited as i32 => {
             if member.user_uuid == headers.user.uuid {
                 err!("You cannot restore yourself")
             }
@@ -3558,8 +3549,8 @@ async fn get_organization_public_key(org_id: OrganizationId, headers: Headers, c
 /// so it is made once and its private half dropped.
 async fn fake_sso_org_public_key() -> ApiResult<String> {
     static PUBLIC_KEY: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        let der = openssl::rsa::Rsa::generate(2048).and_then(|rsa| rsa.public_key_to_der()).ok()?;
-        Some(data_encoding::BASE64.encode(&der))
+        let rsa_key = rsa_private_key().ok()?;
+        Some(data_encoding::BASE64.encode(rsa_spki_der(&rsa_key).ok()?.as_bytes()))
     });
 
     let Ok(Some(public_key)) = tokio::task::spawn_blocking(|| PUBLIC_KEY.clone()).await else {
@@ -3599,6 +3590,9 @@ async fn recover_account(
 ) -> EmptyResult {
     if org_id != headers.org_id {
         err!("Organization not found", "Organization id's do not match");
+    }
+    if !req.reset_master_password && !req.reset_two_factor {
+        err!("At least one recovery action must be requested.")
     }
     let Some(org) = Organization::find_by_uuid(&org_id, &conn).await else {
         err!("Required organization not found")

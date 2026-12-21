@@ -532,7 +532,7 @@ async fn refresh_token_exp(client: &Client, refresh_token: String) -> ApiResult<
 
     let (nbf, exp) = match decode_token_claims("refresh_token", &refresh_token) {
         Err(_) => {
-            let r = client.introspect(&refresh_token).await.filter(|r| r.active());
+            let r = client.introspect(&refresh_token).await.filter(TokenIntrospectionResponse::active);
             let time_now = Utc::now();
 
             (
