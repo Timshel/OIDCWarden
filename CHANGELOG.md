@@ -2,12 +2,13 @@
 
 # v2026.11.5-1
 
-- Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.11.5-1`
-- Integrate latest change from `Vaultwarden` up to [f05af26b](https://github.com/dani-garcia/vaultwarden/commits/f05af26b)
+- Use [oidc_web_vault](https://github.com/Timshel/oidc_web_vault) version `v2026.11.5-2`
+- Integrate latest change from `Vaultwarden` up to [1.38.0](https://github.com/dani-garcia/vaultwarden/commits/1.38.0)
+  - View [changelog](https://github.com/dani-garcia/vaultwarden/releases/tag/1.38.0)
   - :warning: Include database migrations, backup before updating.
-  - Organization collection handling is improved.
-    `EXPERIMENTAL_CUSTOM_ROLES`: Enables the Custom member role with granular permissions for organizations.
   - Add passkey login (unless `SSO_ONLY` is activated).
+  - `EXPERIMENTAL_CUSTOM_ROLES`: Enables the Custom member role with granular permissions for organizations.
+  - `ENFORCE_SINGLE_ORG_WITH_RESET_PW_POLICY` default to `false` is kept
 
 # v2026.11.0-2
 

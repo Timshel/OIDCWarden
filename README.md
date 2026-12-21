@@ -62,7 +62,7 @@ See details in [SSO.md](SSO.md).
 - The default web client set the SSO login as the default action but still require email.
 - `ENFORCE_SINGLE_ORG_WITH_RESET_PW_POLICY` is disabled by default
   :warning: This does mean that an admin could gain access to another organization by resetting a user password.
-- During SSO enrollment (even without the invitation link), if an Organization invitation is found it will be picked-up (Password strengh requirement will apply and key will be enrolled).
+- During SSO enrollment (even without the invitation link), if an Organization invitation is found it will be picked-up (Password strength requirement will apply and key will be enrolled).
 
 
 ## Additional Features
@@ -70,9 +70,6 @@ See details in [SSO.md](SSO.md).
 The goal is to backports features in Vaultwarden:
 
 - Allow role mapping: https://github.com/dani-garcia/vaultwarden/pull/6158
-- Send email verification support: https://github.com/dani-garcia/vaultwarden/pull/7363
-- Support admin 2FA reset: https://github.com/dani-garcia/vaultwarden/pull/7435
-- `SSO_SIGNUPS_ALLOWED`: https://github.com/dani-garcia/vaultwarden/pull/7272
 - `ACR` and `AMR` to limit login or skip 2FA, inspired by: https://github.com/dani-garcia/vaultwarden/pull/7749
 
 ### No email on login
